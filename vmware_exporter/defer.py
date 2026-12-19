@@ -46,14 +46,17 @@ class BranchingDeferred(defer.Deferred):
         super().__init__()
         self._waiters = []
         self.result = None
+        self._done = False  # None is a valid result
 
     def callback(self, result):
         self.result = result
+        self._done = True
         while self._waiters:
             self._waiters.pop(0).callback(result)
 
     def errback(self, err):
         self.result = err
+        self._done = True
         while self._waiters:
             self._waiters.pop(0).errback(err)
 
@@ -68,7 +71,7 @@ class BranchingDeferred(defer.Deferred):
         self.addCallbacks(callback, callback, args, kwargs, args, kwargs)
 
     def addCallbacks(self, *args, **kwargs):
-        if self.result is None:
+        if not self._done:
             d = defer.Deferred()
             d.addCallbacks(*args, **kwargs)
             self._waiters.append(d)

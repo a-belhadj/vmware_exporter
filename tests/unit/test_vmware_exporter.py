@@ -11,9 +11,14 @@ from twisted.web.server import NOT_DONE_YET
 from twisted.web.resource import Resource
 
 
-from vmware_exporter.vmware_exporter import main, registerEndpoints
+from vmware_exporter.vmware_exporter import main, registerEndpoints, clear_cache, disconnect_all
 from vmware_exporter.vmware_exporter import HealthzResource, VmwareCollector, VMWareMetricsResource, IndexResource
 from vmware_exporter.defer import BranchingDeferred
+
+
+@pytest.fixture(autouse=True)
+def _no_cached_sessions():
+    clear_cache()
 
 
 EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
@@ -1274,7 +1279,6 @@ def test_collect():
         stack.enter_context(
             mock.patch.object(collector, '_vmware_get_host_perf_manager_metrics')
         ).return_value = _succeed(True)
-        stack.enter_context(mock.patch.object(collector, '_vmware_disconnect')).return_value = _succeed(True)
         metrics = yield collector.collect()
 
     assert metrics[0].name == 'vmware_vm_power_state'
@@ -1312,7 +1316,6 @@ def test_collect_deferred_error_works():
         ).return_value = _succeed(None)
         stack.enter_context(mock.patch.object(collector, '_vmware_get_datastores')).return_value = _succeed(None)
         stack.enter_context(mock.patch.object(collector, '_vmware_get_hosts')).return_value = _succeed(None)
-        stack.enter_context(mock.patch.object(collector, '_vmware_disconnect')).return_value = _succeed(None)
 
         with pytest.raises(defer.FirstError):
             yield collector.collect()
@@ -1320,70 +1323,38 @@ def test_collect_deferred_error_works():
 
 @pytest_twisted.inlineCallbacks
 def test_vmware_get_inventory():
-    content = mock.Mock(spec=vim.ServiceInstanceContent)
+    dc = vim.Datacenter('datacenter-1')
+    host_folder = vim.Folder('group-h1')
+    sub_folder = vim.Folder('group-h2')
+    ds_folder = vim.Folder('group-s1')
+    pod = vim.StoragePod('group-p1')
+    standalone = vim.ComputeResource('domain-s1')
+    cluster = vim.ClusterComputeResource('domain-c1')
 
-    # Compute case 1
-    host_1 = mock.Mock(spec=vim.HostSystem)
-    host_1._moId = 'host:1'
-    host_1.name = 'host-1'
-    host_1.summary.config.name = 'host-1.'
+    def _rows(*rows):
+        return {obj._moId: dict(obj=obj, name=name, parent=parent) for obj, name, parent in rows}
 
-    folder_1 = mock.Mock(spec=vim.ComputeResource)
-    folder_1.host = [host_1]
-
-    # Computer case 2
-    host_2 = mock.Mock(spec=vim.HostSystem)
-    host_2._moId = 'host:2'
-    host_2.name = 'host-2'
-    host_2.summary.config.name = 'host-2.'
-
-    folder_2 = vim.ClusterComputeResource('computer-cluster:1')
-    folder_2.__dict__['name'] = 'compute-cluster-1'
-    folder_2.__dict__['host'] = [host_2]
-
-    # Folders case
-    host_3 = mock.Mock(spec=vim.HostSystem)
-    host_3._moId = 'host:3'
-    host_3.name = 'host-3'
-    host_3.summary.config.name = 'host-3.'
-
-    folder_3 = mock.Mock(spec=vim.ComputeResource)
-    folder_3.host = [host_3]
-
-    folder_4 = vim.Folder('folder:4')
-    folder_4.__dict__['name'] = 'folder-4'
-    folder_4.__dict__['childEntity'] = [folder_3]
-
-    folder_5 = vim.Folder('folder:5')
-    folder_5.__dict__['name'] = 'folder-5'
-    folder_5.__dict__['childEntity'] = [folder_4]
-
-    # Datastore case 1
-    datastore_1 = vim.Datastore('datastore:1')
-    datastore_1.__dict__['name'] = 'datastore-1'
-
-    # Datastore case 2
-    datastore_2 = vim.Datastore('datastore:2')
-    datastore_2.__dict__['name'] = 'datastore-2'
-
-    datastore_2_folder = vim.StoragePod('storagepod:1')
-    datastore_2_folder.__dict__['childEntity'] = [datastore_2]
-    datastore_2_folder.__dict__['name'] = 'datastore2-folder'
-
-    data_center_1 = mock.Mock(spec=vim.Datacenter)
-    data_center_1.name = 'dc-1'
-    data_center_1_hostfolder = mock.Mock(spec=vim.Folder)
-    data_center_1_hostfolder.childEntity = [folder_1, folder_2, folder_5]
-    data_center_1.hostFolder = data_center_1_hostfolder
-
-    dc1_datastoreFolder = mock.Mock(spec=vim.Folder)
-    dc1_datastoreFolder.childEntity = [datastore_1, datastore_2_folder]
-
-    data_center_1.datastoreFolder = dc1_datastoreFolder
-
-    rootFolder1 = mock.Mock(spec=vim.Folder)
-    rootFolder1.childEntity = [data_center_1]
-    content.rootFolder = rootFolder1
+    inventory = {
+        vim.Datacenter: _rows((dc, 'dc-1', vim.Folder('group-d1'))),
+        vim.Folder: _rows(
+            (host_folder, 'host', dc),
+            (sub_folder, 'folder-2', host_folder),
+            (ds_folder, 'datastore', dc),
+            (pod, 'datastore2-folder', ds_folder),
+        ),
+        vim.ComputeResource: _rows(
+            (standalone, 'host-3', sub_folder),
+            (cluster, 'compute-cluster-1', host_folder),
+        ),
+        vim.HostSystem: _rows(
+            (vim.HostSystem('host:2'), 'host-2.', cluster),
+            (vim.HostSystem('host:3'), 'host-3.', standalone),
+        ),
+        vim.Datastore: _rows(
+            (vim.Datastore('datastore:1'), 'datastore-1', ds_folder),
+            (vim.Datastore('datastore:2'), 'datastore-2', pod),
+        ),
+    }
 
     collect_only = {
         'vms': True,
@@ -1400,23 +1371,13 @@ def test_vmware_get_inventory():
         5000,
         ignore_ssl=True,
     )
-    collector.content = content
 
-    with contextlib.ExitStack() as stack:
-        # We have to disable the LazyObject magic on pyvmomi classes so that we can use them as fakes
-        stack.enter_context(mock.patch.object(vim.Folder, 'name', None))
-        stack.enter_context(mock.patch.object(vim.Folder, 'childEntity', None))
-        stack.enter_context(mock.patch.object(vim.ClusterComputeResource, 'name', None))
-        stack.enter_context(mock.patch.object(vim.ClusterComputeResource, 'host', None))
-        stack.enter_context(mock.patch.object(vim.Datastore, 'name', None))
-        stack.enter_context(mock.patch.object(vim.StoragePod, 'childEntity', None))
-        stack.enter_context(mock.patch.object(vim.StoragePod, 'name', None))
-
+    with mock.patch.object(collector, 'batch_fetch_properties') as batch_fetch_properties:
+        batch_fetch_properties.side_effect = lambda objtype, properties: _succeed(inventory[objtype])
         host = yield collector.host_labels
         ds = yield collector.datastore_labels
 
     assert host == {
-        'host:1': ['host-1', 'dc-1', ''],
         'host:2': ['host-2', 'dc-1', 'compute-cluster-1'],
         'host:3': ['host-3', 'dc-1', ''],
     }
@@ -1455,30 +1416,60 @@ def test_vmware_connect():
         assert call_kwargs['sslContext'] is not None
 
 
+def _new_collector(**kwargs):
+    collect_only = dict.fromkeys(['vms', 'vmguests', 'datastores', 'hosts', 'snapshots'], True)
+    return VmwareCollector('127.0.0.1', 'root', 'password', collect_only, 5000, **kwargs)
+
+
 @pytest_twisted.inlineCallbacks
-def test_vmware_disconnect():
-    collect_only = {
-        'vms': True,
-        'vmguests': True,
-        'datastores': True,
-        'hosts': True,
-        'snapshots': True,
-    }
-    collector = VmwareCollector(
-        '127.0.0.1',
-        'root',
-        'password',
-        collect_only,
-        5000,
-    )
-
-    # Mock that we have a connection
-    connection = object()
-    collector.connection = connection
-
+def test_vmware_connection_is_reused_until_logged_out():
     with mock.patch('vmware_exporter.vmware_exporter.connect') as connect:
-        yield collector._vmware_disconnect()
-        connect.Disconnect.assert_called_with(connection)
+        connect.SmartConnect.side_effect = lambda **kwargs: mock.Mock()
+        first = yield _new_collector().connection
+        second = yield _new_collector().connection
+        assert second is first
+        assert connect.SmartConnect.call_count == 1
+
+        first.content.sessionManager.currentSession = None
+        third = yield _new_collector().connection
+        assert third is not first
+        assert connect.SmartConnect.call_count == 2
+
+        disconnect_all()
+        connect.Disconnect.assert_called_once_with(third)
+
+
+@pytest_twisted.inlineCallbacks
+def test_collect_drops_session_on_not_authenticated():
+    collector = _new_collector()
+    collector._cache['connection'] = mock.Mock()
+
+    def _fail(*args, **kwargs):
+        return defer.fail(vim.fault.NotAuthenticated())
+
+    with contextlib.ExitStack() as stack:
+        for name in ['_vmware_get_vms', '_vmware_get_vm_perf_manager_metrics', '_vmware_get_datastores',
+                     '_vmware_get_hosts', '_vmware_get_host_perf_manager_metrics']:
+            stack.enter_context(mock.patch.object(collector, name)).side_effect = _fail
+        with pytest.raises(defer.FirstError):
+            yield collector.collect()
+
+    assert 'connection' not in collector._cache
+
+
+@pytest_twisted.inlineCallbacks
+def test_tag_names_are_only_fetched_once():
+    session = mock.Mock()
+    session.get.return_value.json.return_value = {'value': {'id': 'new', 'name': 'New'}}
+    collector = _new_collector(fetch_tags=True)
+    collector._cache['tag_names'] = {'old': 'Old'}
+    collector.__dict__['session'] = _succeed(session)
+    collector.__dict__['_tagIDs'] = _succeed(['old', 'new'])
+
+    names = yield collector._tagNames
+
+    assert names == {'old': 'Old', 'new': 'New'}
+    assert session.get.call_count == 1
 
 
 @pytest_twisted.inlineCallbacks
@@ -1807,3 +1798,28 @@ def test_version(capsys):
     captured = capsys.readouterr()
     assert captured.out.startswith("vmware_exporter")
     assert captured.err == ""
+
+
+@pytest_twisted.inlineCallbacks
+def test_branching_deferred_none_result():
+    # a property resolving to None used to leave later waiters hanging forever
+    d = BranchingDeferred()
+    d.callback(None)
+    assert (yield d.addCallback(lambda r: r)) is None
+    seen = []
+    d.addCallback(seen.append)
+    assert seen == [None]
+
+
+@pytest_twisted.inlineCallbacks
+def test_rest_session_is_reused_until_401():
+    with mock.patch('vmware_exporter.vmware_exporter.requests.Session') as session_class:
+        session_class.side_effect = lambda: mock.Mock()
+        first = yield _new_collector().session
+        first.post.return_value.status_code = 200
+        second = yield _new_collector().session
+        assert second is first
+
+        first.post.return_value.status_code = 401
+        third = yield _new_collector().session
+        assert third is not first

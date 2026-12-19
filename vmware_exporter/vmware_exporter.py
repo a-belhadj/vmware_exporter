@@ -50,6 +50,27 @@ from .defer import parallelize, run_once_property
 
 from .__init__ import __version__
 
+# vCenter sessions kept between scrapes, keyed by everything that opens them
+_CACHE = {}
+
+
+def clear_cache():
+    _CACHE.clear()
+
+
+def _is_logged_in(connection):
+    try:
+        return connection.content.sessionManager.currentSession is not None
+    except Exception as e:
+        logging.info("vCenter session lost ({})".format(e))
+        return False
+
+
+def _is_not_authenticated(error):
+    while isinstance(error, defer.FirstError):
+        error = error.subFailure.value
+    return isinstance(error, vim.fault.NotAuthenticated)
+
 
 class VmwareCollector():
 
@@ -73,6 +94,8 @@ class VmwareCollector():
         self.collect_only = collect_only
         self.specs_size = int(specs_size)
 
+        # the password is part of the key: two sections may share host and user
+        self._cache = _CACHE.setdefault((host, username, password, ignore_ssl), {})
         self._session = None
 
         # Custom Attributes
@@ -431,9 +454,13 @@ class VmwareCollector():
             tasks.append(self._vmware_get_hosts(metrics))
             tasks.append(self._vmware_get_host_perf_manager_metrics(metrics))
 
-        yield parallelize(*tasks)
-
-        yield self._vmware_disconnect()
+        try:
+            yield parallelize(*tasks)
+        except defer.FirstError as e:
+            if _is_not_authenticated(e):
+                # session killed on the vCenter side: log in again on the next scrape
+                self._cache.pop('connection', None)
+            raise
 
         logging.info("Finished collecting metrics from {vsphere_host}".format(vsphere_host=vsphere_host))
 
@@ -448,18 +475,32 @@ class VmwareCollector():
     def session(self):
 
         if self._session is None:
-            self._session = requests.Session()
-            self._session.verify = not self.ignore_ssl
-            self._session.auth = (self.username, self.password)
+            self._session = self._cache.get('session')
+
+        # an idle session expires on the vCenter side
+        if self._session is not None:
+            response = yield threads.deferToThread(
+                self._session.post,
+                'https://{host}/rest/com/vmware/cis/session?~action=get'.format(host=self.host)
+            )
+            if response.status_code == 401:
+                self._session = None
+
+        if self._session is None:
+            session = requests.Session()
+            session.verify = not self.ignore_ssl
 
             try:
-                yield threads.deferToThread(
-                    self._session.post,
-                    'https://{host}/rest/com/vmware/cis/session'.format(host=self.host)
+                # basic auth only to log in, the session cookie does the rest
+                response = yield threads.deferToThread(
+                    session.post,
+                    'https://{host}/rest/com/vmware/cis/session'.format(host=self.host),
+                    auth=(self.username, self.password),
                 )
+                response.raise_for_status()
+                self._session = self._cache['session'] = session
             except Exception as e:
                 logging.error('Error creating vcenter API session ({})'.format(e))
-                self._session = None
 
         return self._session
 
@@ -476,7 +517,7 @@ class VmwareCollector():
         )
         output = []
         try:
-            output = response.json().get('value')
+            output = response.json().get('value') or []  # null when there is no tag
         except Exception as e:
             logging.error('Unable to fetch tag IDs from vcenter {} ({})'.format(self.host, e))
 
@@ -503,7 +544,7 @@ class VmwareCollector():
         output = {}
 
         try:
-            output = response.json().get('value', output)
+            output = response.json().get('value') or output
         except Exception as e:
             logging.error('Unable to fetch list of attached objects on tags on vcenter {} ({})'.format(self.host, e))
 
@@ -518,12 +559,16 @@ class VmwareCollector():
         """
         session = yield self.session
         tagIDs = yield self._tagIDs
-        tagNames = {}
-        for tagID in tagIDs:
-            response = yield threads.deferToThread(
+        # shortcut: a renamed tag keeps its old name until restart, expire the cache if tags get renamed
+        tagNames = self._cache.setdefault('tag_names', {})
+        responses = yield defer.gatherResults([
+            threads.deferToThread(
                 session.get,
                 'https://{host}/rest/com/vmware/cis/tagging/tag/id:{tag_id}'.format(host=self.host, tag_id=tagID)
             )
+            for tagID in tagIDs if tagID not in tagNames
+        ], consumeErrors=True)
+        for response in responses:
             tagObj = response.json().get('value', {})
             if tagObj:
                 tagNames[tagObj.get('id')] = tagObj.get('name')
@@ -569,8 +614,16 @@ class VmwareCollector():
     @defer.inlineCallbacks
     def connection(self):
         """
-        Connect to Vcenter and get connection
+        Connect to Vcenter and get connection, reusing the previous scrape's one if still logged in
         """
+        cached = self._cache.get('connection')
+        if cached:
+            alive = yield threads.deferToThread(_is_logged_in, cached)
+            if alive:
+                return cached
+            self._cache.pop('connection', None)
+            self._cache.pop('counter_ids', None)
+
         context = None
         if self.ignore_ssl:
             context = ssl._create_unverified_context()
@@ -583,11 +636,15 @@ class VmwareCollector():
                 pwd=self.password,
                 sslContext=context,
             )
-            return vmware_connect
-
         except vmodl.MethodFault as error:
             logging.error("Caught vmodl fault: {error}".format(error=error.msg))
             return None
+
+        # a concurrent scrape may have logged in meanwhile: keep one session only
+        cached = self._cache.setdefault('connection', vmware_connect)
+        if cached is not vmware_connect:
+            yield threads.deferToThread(connect.Disconnect, vmware_connect)
+        return cached
 
     @run_once_property
     @defer.inlineCallbacks
@@ -619,6 +676,7 @@ class VmwareCollector():
         start = datetime.datetime.utcnow()
         properties = [
             'name',
+            'parent',
             'summary.capacity',
             'summary.freeSpace',
             'summary.uncommitted',
@@ -674,6 +732,7 @@ class VmwareCollector():
         properties = [
             'name',
             'parent',
+            'summary.config.name',
             'summary.hardware.numCpuCores',
             'summary.hardware.cpuMhz',
             'summary.hardware.memorySize',
@@ -972,79 +1031,54 @@ class VmwareCollector():
 
     @run_once_property
     @defer.inlineCallbacks
-    def datacenter_inventory(self):
-        content = yield self.content
-        # FIXME: It's unclear if this is operating on data already fetched in
-        # content or if this is doing stealth HTTP requests
-        # Right now we assume it does stealth lookups
-        datacenters = yield threads.deferToThread(lambda: content.rootFolder.childEntity)
-        return datacenters
+    def inventory_tree(self):
+        """
+        folders, compute resources and datacenters by moid, one call per type
+        """
+        results = yield parallelize(
+            self.batch_fetch_properties(vim.Folder, ['name', 'parent']),
+            self.batch_fetch_properties(vim.ComputeResource, ['name', 'parent']),
+            self.batch_fetch_properties(vim.Datacenter, ['name', 'parent']),
+        )
+        tree = {}
+        for result in results:
+            tree.update(result)
+        return tree
+
+    def _ancestors(self, row, tree):
+        """ parents of an inventory object, closest first """
+        parent = row.get('parent')
+        while parent is not None and parent._moId in tree:
+            node = tree[parent._moId]
+            yield node
+            parent = node.get('parent')
 
     @run_once_property
     @defer.inlineCallbacks
     def datastore_labels(self):
-
-        def _collect(node, level=1, dc=None, storagePod=""):
-            inventory = {}
-            if isinstance(node, vim.Folder) and not isinstance(node, vim.StoragePod):
-                logging.debug("[Folder    ] {level} {name}".format(name=node.name, level=('-' * level).ljust(7)))
-                for child in node.childEntity:
-                    inventory.update(_collect(child, level + 1, dc))
-            elif isinstance(node, vim.Datacenter):
-                logging.debug("[Datacenter] {level} {name}".format(name=node.name, level=('-' * level).ljust(7)))
-                inventory.update(_collect(node.datastoreFolder, level + 1, node.name))
-            elif isinstance(node, vim.Folder) and isinstance(node, vim.StoragePod):
-                logging.debug("[StoragePod] {level} {name}".format(name=node.name, level=('-' * level).ljust(7)))
-                for child in node.childEntity:
-                    inventory.update(_collect(child, level + 1, dc, node.name))
-            elif isinstance(node, vim.Datastore):
-                logging.debug("[Datastore ] {level} {name}".format(name=node.name, level=('-' * level).ljust(7)))
-                inventory[node.name] = [node.name, dc, storagePod]
-            else:
-                logging.debug("[?         ] {level} {node}".format(node=node, level=('-' * level).ljust(7)))
-            return inventory
+        datastores, tree = yield parallelize(self.datastore_inventory, self.inventory_tree)
 
         labels = {}
-        dcs = yield self.datacenter_inventory
-        for dc in dcs:
-            result = yield threads.deferToThread(lambda: _collect(dc))
-            labels.update(result)
+        for row in datastores.values():
+            parent = row.get('parent')
+            dc = next((n['name'] for n in self._ancestors(row, tree) if isinstance(n['obj'], vim.Datacenter)), None)
+            cluster = tree[parent._moId]['name'] if isinstance(parent, vim.StoragePod) else ''
+            labels[row['name']] = [row['name'], dc, cluster]
 
         return labels
 
     @run_once_property
     @defer.inlineCallbacks
     def host_labels(self):
-
-        def _collect(node, level=1, dc=None, folder=None):
-            inventory = {}
-            if isinstance(node, vim.Folder) and not isinstance(node, vim.StoragePod):
-                logging.debug("[Folder    ] {level} {name}".format(level=('-' * level).ljust(7), name=node.name))
-                for child in node.childEntity:
-                    inventory.update(_collect(child, level + 1, dc))
-            elif isinstance(node, vim.Datacenter):
-                logging.debug("[Datacenter] {level} {name}".format(level=('-' * level).ljust(7), name=node.name))
-                inventory.update(_collect(node.hostFolder, level + 1, node.name))
-            elif isinstance(node, vim.ComputeResource):
-                logging.debug("[ComputeRes] {level} {name}".format(level=('-' * level).ljust(7), name=node.name))
-                for host in node.host:
-                    inventory.update(_collect(host, level + 1, dc, node))
-            elif isinstance(node, vim.HostSystem):
-                logging.debug("[HostSystem] {level} {name}".format(level=('-' * level).ljust(7), name=node.name))
-                inventory[node._moId] = [
-                    node.summary.config.name.rstrip('.'),
-                    dc,
-                    folder.name if isinstance(folder, vim.ClusterComputeResource) else ''
-                ]
-            else:
-                logging.debug("[?         ] {level} {node}".format(level=('-' * level).ljust(7), node=node))
-            return inventory
+        hosts, tree = yield parallelize(self.host_system_inventory, self.inventory_tree)
 
         labels = {}
-        dcs = yield self.datacenter_inventory
-        for dc in dcs:
-            result = yield threads.deferToThread(lambda: _collect(dc))
-            labels.update(result)
+        for moid, row in hosts.items():
+            parent = row.get('parent')
+            dc = next((n['name'] for n in self._ancestors(row, tree) if isinstance(n['obj'], vim.Datacenter)), None)
+            cluster = tree[parent._moId]['name'] if isinstance(parent, vim.ClusterComputeResource) else ''
+            labels[moid] = [row.get('summary.config.name', row['name']).rstrip('.'), dc, cluster]
+
         return labels
 
     @run_once_property
@@ -1154,24 +1188,16 @@ class VmwareCollector():
         performance stat example: cpu.usagemhz.LATEST
         """
         content = yield self.content
+        counter_info = self._cache.get('counter_ids')
+        if counter_info:
+            return counter_info
         counter_info = {}
         for counter in content.perfManager.perfCounter:
             prefix = counter.groupInfo.key
             counter_full = "{}.{}.{}".format(prefix, counter.nameInfo.key, counter.rollupType)
             counter_info[counter_full] = counter.key
+        self._cache['counter_ids'] = counter_info
         return counter_info
-
-    @defer.inlineCallbacks
-    def _vmware_disconnect(self):
-        """
-        Disconnect from Vcenter
-        """
-        connection = yield self.connection
-        yield threads.deferToThread(
-            connect.Disconnect,
-            connection,
-        )
-        del self.connection
 
     def _vmware_full_snapshots_list(self, snapshots):
         """
@@ -1408,12 +1434,12 @@ class VmwareCollector():
 
         if len(specs) > 0:
             chunks = [specs[x:x + self.specs_size] for x in range(0, len(specs), self.specs_size)]
-            for list_specs in chunks:
-                results, labels = yield parallelize(
-                    threads.deferToThread(content.perfManager.QueryStats, querySpec=list_specs),
-                    self.vm_labels,
-                )
+            labels, *chunk_results = yield parallelize(
+                self.vm_labels,
+                *[threads.deferToThread(content.perfManager.QueryStats, querySpec=chunk) for chunk in chunks]
+            )
 
+            for results in chunk_results:
                 for ent in results:
                     for metric in ent.value:
                         vm_metrics[metric_names[metric.id.counterId]].add_metric(
@@ -2055,6 +2081,17 @@ class IndexResource(Resource):
         return output.encode()
 
 
+def disconnect_all():
+    """ log out of the kept vCenter sessions """
+    for cache in _CACHE.values():
+        if 'connection' in cache:
+            try:
+                connect.Disconnect(cache['connection'])
+            except Exception as e:
+                logging.info("Disconnect failed ({})".format(e))
+    clear_cache()
+
+
 def registerEndpoints(args):
     root = Resource()
     root.putChild(b'', IndexResource())
@@ -2091,6 +2128,7 @@ def main(argv=None):
     logging.info("Starting web server on port {address}:{port}".format(address=args.address, port=args.port))
     endpoint = endpoints.TCP4ServerEndpoint(reactor, args.port, interface=args.address)
     endpoint.listen(factory)
+    reactor.addSystemEventTrigger('before', 'shutdown', disconnect_all)
     reactor.run()
 
 
