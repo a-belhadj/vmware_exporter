@@ -1,9 +1,13 @@
-config.yml
-alerts
+.git
+.venv
+**/__pycache__
 build
-dashboards
 dist
+tests
+alerts
+dashboards
 kubernetes
 openshift
 systemd
-tests
+config.yml
+config.env

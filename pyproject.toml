@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "vmware_exporter"
+dynamic = ["version"]
+description = "VMWare VCenter Exporter for Prometheus"
+readme = "README.md"
+license = "BSD-3-Clause"
+requires-python = ">=3.15"
+dependencies = [
+    "prometheus-client",
+    "pyvmomi>=9",
+    "pyyaml",
+    "requests",
+    "twisted",
+]
+
+[project.scripts]
+vmware_exporter = "vmware_exporter.vmware_exporter:main"
+
+[dependency-groups]
+dev = ["flake8", "pytest", "pytest-cov", "pytest-twisted"]
+
+[tool.hatch.version]
+path = "vmware_exporter/__init__.py"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

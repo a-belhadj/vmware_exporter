@@ -24,13 +24,22 @@ spec:
         k8s-app: vmware-exporter
         release: vmware-exporter
     spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - envFrom:
         - configMapRef:
             name: vmware-exporter-config
         - secretRef:
             name: vmware-exporter-password
-        image: quay.io/jcallen/vmware_exporter:add_metrics
+        image: ghcr.io/a-belhadj/vmware_exporter:latest
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
         imagePullPolicy: Always
         name: vmware-exporter
         ports:
@@ -43,5 +52,4 @@ spec:
       dnsPolicy: ClusterFirst
       restartPolicy: Always
       schedulerName: default-scheduler
-      securityContext: {}
       terminationGracePeriodSeconds: 30

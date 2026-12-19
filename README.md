@@ -17,28 +17,28 @@ Get VMware vCenter information:
 ![Docker Automated](https://img.shields.io/docker/automated/pryorda/vmware_exporter.svg)
 
 [![Travis Build Status](https://travis-ci.org/pryorda/vmware_exporter.svg?branch=master)](https://travis-ci.org/pryorda/vmware_exporter)
-![Docker Build](https://img.shields.io/docker/build/pryorda/vmware_exporter.svg)
+[![CI](https://github.com/a-belhadj/vmware_exporter/actions/workflows/ci.yml/badge.svg)](https://github.com/a-belhadj/vmware_exporter/actions/workflows/ci.yml)
 [![Join the chat at https://gitter.im/vmware_exporter/community](https://badges.gitter.im/vmware_exporter/community.svg)](https://gitter.im/vmware_exporter/community?utm_source=badge&utm_medium=badge&utm_campaign=pr-badge&utm_content=badge)
 
 ## Usage
 
-*Requires Python >= 3.6*
+*Requires Python >= 3.15 and [uv](https://docs.astral.sh/uv/)*
 
-- Install with `$ python setup.py install` or via pip `$ pip install vmware_exporter`. The docker command below is preferred.
+- Install with `$ uv sync`. The docker command below is preferred.
 - Create `config.yml` based on the configuration section. Some variables can be passed as environment variables
-- Run `$ vmware_exporter -c /path/to/your/config`
+- Run `$ uv run vmware_exporter -c /path/to/your/config`
 - Go to http://localhost:9272/metrics?vsphere_host=vcenter.company.com to see metrics
 
-Alternatively, if you don't wish to install the package, run it using `$ vmware_exporter/vmware_exporter.py` or use the following docker command:
+Alternatively, use the following docker command:
 
 ```
-docker run -it --rm  -p 9272:9272 -e VSPHERE_USER=${VSPHERE_USERNAME} -e VSPHERE_PASSWORD=${VSPHERE_PASSWORD} -e VSPHERE_HOST=${VSPHERE_HOST} -e VSPHERE_IGNORE_SSL=True -e VSPHERE_SPECS_SIZE=2000 --name vmware_exporter pryorda/vmware_exporter
+docker run -it --rm  -p 9272:9272 -e VSPHERE_USER=${VSPHERE_USERNAME} -e VSPHERE_PASSWORD=${VSPHERE_PASSWORD} -e VSPHERE_HOST=${VSPHERE_HOST} -e VSPHERE_IGNORE_SSL=True -e VSPHERE_SPECS_SIZE=2000 --name vmware_exporter ghcr.io/a-belhadj/vmware_exporter
 ```
 
 When using containers combined with `--env-file` flag, please use capital letters to set bolleans, for example:
 
 ```
-$ podman run -it --rm -p 9272:9272 --name vmware_exporter --env-file config.env pryorda/vmware_exporter
+$ podman run -it --rm -p 9272:9272 --name vmware_exporter --env-file config.env ghcr.io/a-belhadj/vmware_exporter
 $ cat config.env
 VSPHERE_USER=administrator@vsphere.my.domain.com
 VSPHERE_PASSWORD=Secure-Pass
@@ -122,6 +122,7 @@ Switching sections can be done by adding ?section=limited to the URL.
 | `VSPHERE_HOST`               		| config, env, get_param | n/a      | vsphere server to connect to   						|
 | `VSPHERE_USER`               		| config, env            | n/a      | User for connecting to vsphere 						|
 | `VSPHERE_PASSWORD`           		| config, env            | n/a      | Password for connecting to vsphere 					|
+| `VSPHERE_ALLOWED_TARGETS`    		| config, env            | empty    | Comma separated hosts accepted from `?target=` (see below) 		|
 | `VSPHERE_SPECS_SIZE`         		| config, env            | 5000     | Size of specs list for query stats function 				|
 | `VSPHERE_IGNORE_SSL`         		| config, env            | False    | Ignore the ssl cert on the connection to vsphere host 			|
 | `VSPHERE_FETCH_CUSTOM_ATTRIBUTES`    	| config, env            | False    | Set to true to collect objects custom attributes as metric labels 	|
@@ -140,6 +141,7 @@ You can create new sections as well, with very similiar variables. For example, 
 | `VSPHERE_LIMITED_HOST`               		| config, env, get_param | n/a      | vsphere server to connect to   						|
 | `VSPHERE_LIMITED_USER`               		| config, env            | n/a      | User for connecting to vsphere 						|
 | `VSPHERE_LIMITED_PASSWORD`           		| config, env            | n/a      | Password for connecting to vsphere 					|
+| `VSPHERE_LIMITED_ALLOWED_TARGETS`    		| config, env            | empty    | Comma separated hosts accepted from `?target=` 			|
 | `VSPHERE_LIMITED_SPECS_SIZE`         		| config, env            | 5000     | Size of specs list for query stats function 				|
 | `VSPHERE_LIMITED_IGNORE_SSL`         		| config, env            | False    | Ignore the ssl cert on the connection to vsphere host 			|
 | `VSPHERE_LIMITED_FETCH_CUSTOM_ATTRIBUTES`   	| config, env            | False    | Set to true to collect objects custom attributes as metric labels 	|
@@ -152,6 +154,16 @@ You can create new sections as well, with very similiar variables. For example, 
 | `VSPHERE_LIMITED_COLLECT_SNAPSHOTS`  		| config, env            | True     | Set to false to disable collection of snapshot metrics 			|
 
 You need to set at least `VSPHERE_SECTIONNAME_USER` for the section to be detected.
+
+#### Multiple targets (`?target=`)
+When a section has no `vsphere_host`, the host comes from the `target` (or `vsphere_host`) URL parameter and the section credentials are sent to it. Only hosts listed in `allowed_targets` are accepted (exact match), anything else gets a 403. **Breaking change:** without this list, `?target=` is refused.
+
+```yaml
+default:
+    allowed_targets:
+        - vc1.example.com
+        - vc2.example.com
+```
 
 ### Prometheus configuration
 
@@ -275,7 +287,6 @@ Daniel Pryor [pryorda](https://github.com/pryorda)
 
 See LICENSE file
 
-[![Known Vulnerabilities](https://snyk.io/test/github/rmontenegroo/vmware_exporter/badge.svg?targetFile=requirements.txt)](https://snyk.io/test/github/rmontenegroo/vmware_exporter?targetFile=requirements.txt)
 
 ## Dev env
 ```bash

@@ -1,8 +1,8 @@
 version: '2'
 services:
   vmware_exporter:
-    # Using the latest tag, but you can use vers(v0.9.5 for example
-    image: docker.io/anthony84657/vmware_exporter:beta
+    # Using the latest tag, or pin a version tag
+    image: ghcr.io/a-belhadj/vmware_exporter:latest
     build:
       context: .
       dockerfile: Dockerfile
@@ -11,5 +11,7 @@ services:
     volumes:
       - ./config.yml:/config.yml:ro
     restart: always
+    read_only: true
+    cap_drop: [ALL]
     #FOR DEBUG UNCOMMENT NEXT LINE
     command: [ "-l", "DEBUG", "-c" , "/config.yml" ]

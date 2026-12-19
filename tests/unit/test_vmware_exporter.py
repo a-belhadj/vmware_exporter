@@ -4,7 +4,6 @@ from unittest import mock
 
 import pytest
 import pytest_twisted
-import pytz
 from pyVmomi import vim, vmodl
 from twisted.internet import defer
 from twisted.internet.error import ReactorAlreadyRunning
@@ -17,7 +16,7 @@ from vmware_exporter.vmware_exporter import HealthzResource, VmwareCollector, VM
 from vmware_exporter.defer import BranchingDeferred
 
 
-EPOCH = datetime.datetime(1970, 1, 1, tzinfo=pytz.utc)
+EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 
 
 def _check_properties(properties):
@@ -99,7 +98,8 @@ def test_collect_vms():
                 'guest.toolsVersionStatus2': 'guestToolsUnmanaged',
             }
         })
-        assert collector.vm_labels.result == {'vm-1': ['vm-1', 'datastore-1', 'n/a', 'n/a', 'n/a']}
+        assert collector.vm_labels.result == {
+            'vm-1': ['vm-1', 'datastore-1', 'n/a', 'n/a', 'n/a', 'no_uuid', 'no_instanceUuid', 'vm-1']}
 
     # Test template True
 
@@ -142,7 +142,8 @@ def test_collect_vms():
         yield collector._vmware_get_vms(metrics)
         assert _check_properties(batch_fetch_properties.call_args[0][1])
         assert collector.vm_labels.result == {
-            'vm-1': ['vm-1', 'datastore-1', 'host-1', 'dc', 'cluster-1'],
+            'vm-1': ['vm-1', 'datastore-1', 'host-1', 'dc', 'cluster-1',
+                     'no_uuid', 'no_instanceUuid', 'vm-1'],
         }
 
     assert metrics['vmware_vm_template'].samples[0][2] == 1.0
@@ -220,9 +221,12 @@ def test_collect_vms():
         yield collector._vmware_get_vms(metrics)
         assert _check_properties(batch_fetch_properties.call_args[0][1])
         assert collector.vm_labels.result == {
-            'vm-1': ['vm-1', 'datastore-1', 'host-1', 'dc', 'cluster-1'],
-            'vm-2': ['vm-2', 'datastore-1', 'n/a', 'n/a', 'n/a'],
-            'vm-3': ['vm-3', 'datastore-1', 'host-1', 'dc', 'cluster-1'],
+            'vm-1': ['vm-1', 'datastore-1', 'host-1', 'dc', 'cluster-1',
+                     'no_uuid', 'no_instanceUuid', 'vm-1'],
+            'vm-2': ['vm-2', 'datastore-1', 'n/a', 'n/a', 'n/a',
+                     'no_uuid', 'no_instanceUuid', 'vm-2'],
+            'vm-3': ['vm-3', 'datastore-1', 'host-1', 'dc', 'cluster-1',
+                     'no_uuid', 'no_instanceUuid', 'vm-3'],
         }
 
     # Assert that vm-3 skipped #69/#70
@@ -232,6 +236,9 @@ def test_collect_vms():
         'host_name': 'host-1',
         'cluster_name': 'cluster-1',
         'dc_name': 'dc',
+        'uuid': 'no_uuid',
+        'instance_uuid': 'no_instanceUuid',
+        'moid': 'vm-3',
     }
 
     # General VM metrics
@@ -241,6 +248,9 @@ def test_collect_vms():
         'host_name': 'host-1',
         'cluster_name': 'cluster-1',
         'dc_name': 'dc',
+        'uuid': 'no_uuid',
+        'instance_uuid': 'no_instanceUuid',
+        'moid': 'vm-1',
     }
     assert metrics['vmware_vm_power_state'].samples[0][2] == 1.0
 
@@ -250,6 +260,9 @@ def test_collect_vms():
         'host_name': 'host-1',
         'cluster_name': 'cluster-1',
         'dc_name': 'dc',
+        'uuid': 'no_uuid',
+        'instance_uuid': 'no_instanceUuid',
+        'moid': 'vm-1',
     }
     assert metrics['vmware_vm_boot_timestamp_seconds'].samples[0][2] == 60
 
@@ -261,6 +274,9 @@ def test_collect_vms():
         'cluster_name': 'cluster-1',
         'dc_name': 'dc',
         'partition': '/boot',
+        'uuid': 'no_uuid',
+        'instance_uuid': 'no_instanceUuid',
+        'moid': 'vm-1',
     }
     assert metrics['vmware_vm_guest_disk_capacity'].samples[0][2] == 100
 
@@ -272,6 +288,9 @@ def test_collect_vms():
         'cluster_name': 'cluster-1',
         'dc_name': 'dc',
         'tools_status': 'toolsOk',
+        'uuid': 'no_uuid',
+        'instance_uuid': 'no_instanceUuid',
+        'moid': 'vm-1',
     }
     assert metrics['vmware_vm_guest_tools_running_status'].samples[0][2] == 1.0
 
@@ -282,6 +301,9 @@ def test_collect_vms():
         'cluster_name': 'cluster-1',
         'dc_name': 'dc',
         'tools_version': '10336',
+        'uuid': 'no_uuid',
+        'instance_uuid': 'no_instanceUuid',
+        'moid': 'vm-1',
     }
     assert metrics['vmware_vm_guest_tools_version'].samples[0][2] == 1.0
 
@@ -292,6 +314,9 @@ def test_collect_vms():
         'cluster_name': 'cluster-1',
         'dc_name': 'dc',
         'tools_version_status': 'guestToolsUnmanaged',
+        'uuid': 'no_uuid',
+        'instance_uuid': 'no_instanceUuid',
+        'moid': 'vm-1',
     }
     assert metrics['vmware_vm_guest_tools_version_status'].samples[0][2] == 1.0
 
@@ -302,6 +327,9 @@ def test_collect_vms():
         'host_name': 'host-1',
         'cluster_name': 'cluster-1',
         'dc_name': 'dc',
+        'uuid': 'no_uuid',
+        'instance_uuid': 'no_instanceUuid',
+        'moid': 'vm-1',
     }
     assert metrics['vmware_vm_snapshots'].samples[0][2] == 2
 
@@ -312,6 +340,9 @@ def test_collect_vms():
         'cluster_name': 'cluster-1',
         'dc_name': 'dc',
         'vm_snapshot_name': 'snapshot_2',
+        'uuid': 'no_uuid',
+        'instance_uuid': 'no_instanceUuid',
+        'moid': 'vm-1',
     }
     assert metrics['vmware_vm_snapshot_timestamp_seconds'].samples[0][2] == 120
 
@@ -322,6 +353,9 @@ def test_collect_vms():
         'cluster_name': 'cluster-1',
         'dc_name': 'dc',
         'vm_snapshot_name': 'snapshot_1',
+        'uuid': 'no_uuid',
+        'instance_uuid': 'no_instanceUuid',
+        'moid': 'vm-1',
     }
     assert metrics['vmware_vm_snapshot_timestamp_seconds'].samples[1][2] == 60
 
@@ -332,6 +366,9 @@ def test_collect_vms():
         'host_name': 'host-1',
         'cluster_name': 'cluster-1',
         'dc_name': 'dc',
+        'uuid': 'no_uuid',
+        'instance_uuid': 'no_instanceUuid',
+        'moid': 'vm-1',
     }
     assert metrics['vmware_vm_memory_max'].samples[0][2] == 1024
 
@@ -342,6 +379,9 @@ def test_collect_vms():
         'host_name': 'host-1',
         'cluster_name': 'cluster-1',
         'dc_name': 'dc',
+        'uuid': 'no_uuid',
+        'instance_uuid': 'no_instanceUuid',
+        'moid': 'vm-1',
     }
     assert metrics['vmware_vm_max_cpu_usage'].samples[0][2] == 2400
     assert metrics['vmware_vm_template'].samples[0][2] == 0.0
@@ -396,7 +436,8 @@ def test_metrics_without_hostaccess():
                 'guest.toolsVersionStatus2': 'guestToolsUnmanaged',
             }
         })
-        assert collector.vm_labels.result == {'vm-1': ['vm-x', 'datastore-1', 'n/a', 'n/a', 'n/a']}
+        assert collector.vm_labels.result == {
+            'vm-1': ['vm-x', 'datastore-1', 'n/a', 'n/a', 'n/a', 'no_uuid', 'no_instanceUuid', 'vm-1']}
         yield collector._vmware_get_vms(metrics)
 
         # 113 AssertionError {'partition': '/boot'} vs {'host_name': '/boot'}
@@ -407,6 +448,9 @@ def test_metrics_without_hostaccess():
             'host_name': 'n/a',
             'cluster_name': 'n/a',
             'dc_name': 'n/a',
+            'uuid': 'no_uuid',
+            'instance_uuid': 'no_instanceUuid',
+            'moid': 'vm-1',
         }
 
         # Fail due to expected labels ['vm-1', 'host-1', 'dc', 'cluster-1']
@@ -417,6 +461,9 @@ def test_metrics_without_hostaccess():
             'host_name': 'n/a',
             'cluster_name': 'n/a',
             'dc_name': 'n/a',
+            'uuid': 'no_uuid',
+            'instance_uuid': 'no_instanceUuid',
+            'moid': 'vm-1',
         }
 
 
@@ -1521,6 +1568,7 @@ def test_vmware_resource():
 @pytest_twisted.inlineCallbacks
 def test_vmware_resource_async_render_GET():
     request = mock.Mock()
+    request._disconnected = False
     request.args = {
         b'vsphere_host': [b'127.0.0.1'],
     }
@@ -1528,7 +1576,8 @@ def test_vmware_resource_async_render_GET():
     args = mock.Mock()
     args.config_file = None
 
-    resource = VMWareMetricsResource(args)
+    with mock.patch.dict('os.environ', {'VSPHERE_ALLOWED_TARGETS': '127.0.0.1'}):
+        resource = VMWareMetricsResource(args)
 
     with mock.patch('vmware_exporter.vmware_exporter.VmwareCollector') as Collector:
         Collector.return_value.collect.return_value = []
@@ -1542,6 +1591,7 @@ def test_vmware_resource_async_render_GET():
 @pytest_twisted.inlineCallbacks
 def test_vmware_resource_async_render_GET_errback():
     request = mock.Mock()
+    request._disconnected = False
     request.args = {
         b'vsphere_host': [b'127.0.0.1'],
     }
@@ -1549,7 +1599,8 @@ def test_vmware_resource_async_render_GET_errback():
     args = mock.Mock()
     args.config_file = None
 
-    resource = VMWareMetricsResource(args)
+    with mock.patch.dict('os.environ', {'VSPHERE_ALLOWED_TARGETS': '127.0.0.1'}):
+        resource = VMWareMetricsResource(args)
 
     with mock.patch('vmware_exporter.vmware_exporter.VmwareCollector') as Collector:
         Collector.return_value.collect.side_effect = RuntimeError('Test exception')
@@ -1563,6 +1614,7 @@ def test_vmware_resource_async_render_GET_errback():
 @pytest_twisted.inlineCallbacks
 def test_vmware_resource_async_render_GET_no_target():
     request = mock.Mock()
+    request._disconnected = False
     request.args = {
     }
 
@@ -1580,8 +1632,30 @@ def test_vmware_resource_async_render_GET_no_target():
 
 
 @pytest_twisted.inlineCallbacks
+def test_vmware_resource_async_render_GET_target_not_allowed():
+    request = mock.Mock()
+    request._disconnected = False
+    request.args = {b'target': [b'evil.example.com']}
+
+    args = mock.Mock()
+    args.config_file = None
+
+    env = {'VSPHERE_ALLOWED_TARGETS': 'vc1.example.com, vc2.example.com'}
+    with mock.patch.dict('os.environ', env, clear=True):
+        resource = VMWareMetricsResource(args)
+
+    with mock.patch('vmware_exporter.vmware_exporter.VmwareCollector') as Collector:
+        yield resource._async_render_GET(request)
+
+    Collector.assert_not_called()
+    request.setResponseCode.assert_called_with(403)
+    request.write.assert_called_with(b'Target not allowed\n')
+
+
+@pytest_twisted.inlineCallbacks
 def test_vmware_resource_async_render_GET_section():
     request = mock.Mock()
+    request._disconnected = False
     request.args = {
         b'target': [b'this-is-ignored'],
         b'section': [b'mysection'],
@@ -1594,6 +1668,7 @@ def test_vmware_resource_async_render_GET_section():
     resource.config = {
         'default': {
             'ignore_ssl': False,
+            'allowed_targets': [],
             'vsphere_host': '127.0.0.10',
             'vsphere_user': 'username1',
             'vsphere_password': 'password1',
@@ -1611,6 +1686,7 @@ def test_vmware_resource_async_render_GET_section():
         },
         'mysection': {
             'ignore_ssl': 'On',
+            'allowed_targets': [],
             'vsphere_host': '127.0.0.11',
             'vsphere_user': 'username2',
             'vsphere_password': 'password2',
@@ -1673,6 +1749,7 @@ def test_config_env_multiple_sections():
     assert resource.config == {
         'default': {
             'ignore_ssl': False,
+            'allowed_targets': [],
             'vsphere_host': '127.0.0.10',
             'vsphere_user': 'username1',
             'vsphere_password': 'password1',
@@ -1690,6 +1767,7 @@ def test_config_env_multiple_sections():
         },
         'mysection': {
             'ignore_ssl': False,
+            'allowed_targets': [],
             'vsphere_host': '127.0.0.11',
             'vsphere_user': 'username2',
             'vsphere_password': 'password2',

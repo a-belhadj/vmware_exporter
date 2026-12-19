@@ -16,9 +16,18 @@ spec:
         prometheus.io/port: "9272"
         prometheus.io/scrape: "true"
     spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: vmware-exporter
-        image: "pryorda/vmware_exporter:latest"
+        image: "ghcr.io/a-belhadj/vmware_exporter:latest"
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
         imagePullPolicy: Always
         ports:
         - containerPort: 9272

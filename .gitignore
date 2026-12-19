@@ -70,7 +70,6 @@ target/
 .ipynb_checkpoints
 
 # pyenv
-.python-version
 
 # celery beat schedule file
 celerybeat-schedule
@@ -94,3 +93,5 @@ config*.yml
 
 # Visual Studio Code
 .vscode
+.venv/
+config.yml

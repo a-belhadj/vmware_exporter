@@ -43,24 +43,35 @@ class BranchingDeferred(defer.Deferred):
     '''
 
     def __init__(self):
-        self.callbacks = []
+        super().__init__()
+        self._waiters = []
         self.result = None
 
     def callback(self, result):
         self.result = result
-        while self.callbacks:
-            self.callbacks.pop(0).callback(result)
+        while self._waiters:
+            self._waiters.pop(0).callback(result)
 
     def errback(self, err):
         self.result = err
-        while self.callbacks:
-            self.callbacks.pop(0).errback(err)
+        while self._waiters:
+            self._waiters.pop(0).errback(err)
+
+    # Twisted >= 26 no longer routes these through addCallbacks
+    def addCallback(self, callback, *args, **kwargs):
+        self.addCallbacks(callback, callbackArgs=args, callbackKeywords=kwargs)
+
+    def addErrback(self, errback, *args, **kwargs):
+        self.addCallbacks(lambda r: r, errback, errbackArgs=args, errbackKeywords=kwargs)
+
+    def addBoth(self, callback, *args, **kwargs):
+        self.addCallbacks(callback, callback, args, kwargs, args, kwargs)
 
     def addCallbacks(self, *args, **kwargs):
         if self.result is None:
             d = defer.Deferred()
             d.addCallbacks(*args, **kwargs)
-            self.callbacks.append(d)
+            self._waiters.append(d)
             return
 
         if isinstance(self.result, failure.Failure):

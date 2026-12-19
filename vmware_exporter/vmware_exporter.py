@@ -14,7 +14,6 @@ import re
 import ssl
 import sys
 import traceback
-import pytz
 import logging
 import datetime
 import yaml
@@ -46,7 +45,7 @@ from pyVim import connect
 from prometheus_client.core import GaugeMetricFamily
 from prometheus_client import CollectorRegistry, generate_latest
 
-from .helpers import batch_fetch_properties, get_bool_env
+from .helpers import batch_fetch_properties, get_bool_env, get_list_env
 from .defer import parallelize, run_once_property
 
 from .__init__ import __version__
@@ -96,8 +95,9 @@ class VmwareCollector():
         self._labelNames = {
             'vms': ['vm_name', 'ds_name', 'host_name', 'dc_name', 'cluster_name', 'uuid', 'instance_uuid', 'moid'],
             'vm_perf': ['vm_name', 'ds_name', 'host_name', 'dc_name', 'cluster_name', 'uuid', 'instance_uuid', 'moid'],
-            'vmguests': ['vm_name', 'ds_name', 'host_name', 'dc_name', 'cluster_name', 'uuid', 'instance_uuid','moid'],
-            'snapshots': ['vm_name', 'ds_name', 'host_name', 'dc_name', 'cluster_name', 'uuid', 'instance_uuid','moid'],
+            'vmguests': ['vm_name', 'ds_name', 'host_name', 'dc_name', 'cluster_name', 'uuid', 'instance_uuid', 'moid'],
+            'snapshots': [
+                'vm_name', 'ds_name', 'host_name', 'dc_name', 'cluster_name', 'uuid', 'instance_uuid', 'moid'],
             'datastores': ['ds_name', 'dc_name', 'ds_cluster'],
             'hosts': ['host_name', 'dc_name', 'cluster_name'],
             'host_perf': ['host_name', 'dc_name', 'cluster_name'],
@@ -441,7 +441,7 @@ class VmwareCollector():
 
     def _to_epoch(self, my_date):
         """ convert to epoch time """
-        return (my_date - datetime.datetime(1970, 1, 1, tzinfo=pytz.utc)).total_seconds()
+        return (my_date - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)).total_seconds()
 
     @run_once_property
     @defer.inlineCallbacks
@@ -1109,6 +1109,9 @@ class VmwareCollector():
 
             if host_moid in host_labels:
                 labels[moid] = labels[moid] + host_labels[host_moid]
+            else:
+                # keep uuid/instance_uuid/moid aligned with their label names
+                labels[moid] += ['n/a'] * 3
 
             if 'summary.config.uuid' in row:
                 labels[moid] += [row['summary.config.uuid']]
@@ -1893,14 +1896,14 @@ class VMWareMetricsResource(Resource):
         if args.config_file:
             try:
                 with open(args.config_file) as cf:
-                    self.config = yaml.load(cf, Loader=yaml.FullLoader)
+                    self.config = yaml.safe_load(cf)
 
                 if 'default' not in self.config.keys():
                     logging.error("Error, you must have a default section in config file (for now)")
                     exit(1)
                 return
             except Exception as exception:
-                raise SystemExit("Error while reading configuration file: {0}".format(exception.message))
+                raise SystemExit("Error while reading configuration file: {0}".format(exception))
 
         self.config = {
             'default': {
@@ -1908,6 +1911,7 @@ class VMWareMetricsResource(Resource):
                 'vsphere_user': os.environ.get('VSPHERE_USER'),
                 'vsphere_password': os.environ.get('VSPHERE_PASSWORD'),
                 'ignore_ssl': get_bool_env('VSPHERE_IGNORE_SSL', False),
+                'allowed_targets': get_list_env('VSPHERE_ALLOWED_TARGETS'),
                 'specs_size': os.environ.get('VSPHERE_SPECS_SIZE', 5000),
                 'fetch_custom_attributes': get_bool_env('VSPHERE_FETCH_CUSTOM_ATTRIBUTES', False),
                 'fetch_tags': get_bool_env('VSPHERE_FETCH_TAGS', False),
@@ -1935,6 +1939,7 @@ class VMWareMetricsResource(Resource):
                 'vsphere_user': os.environ.get('VSPHERE_{}_USER'.format(section)),
                 'vsphere_password': os.environ.get('VSPHERE_{}_PASSWORD'.format(section)),
                 'ignore_ssl': get_bool_env('VSPHERE_{}_IGNORE_SSL'.format(section), False),
+                'allowed_targets': get_list_env('VSPHERE_{}_ALLOWED_TARGETS'.format(section)),
                 'specs_size': os.environ.get('VSPHERE_{}_SPECS_SIZE'.format(section), 5000),
                 'fetch_custom_attributes': get_bool_env('VSPHERE_{}_FETCH_CUSTOM_ATTRIBUTES'.format(section), False),
                 'fetch_tags': get_bool_env('VSPHERE_{}_FETCH_TAGS'.format(section), False),
@@ -1977,18 +1982,23 @@ class VMWareMetricsResource(Resource):
             logging.info("{} is not a valid section, using default".format(section))
             section = 'default'
 
-        if self.config[section].get('vsphere_host') and self.config[section].get('vsphere_host') != "None":
-            vsphere_host = self.config[section].get('vsphere_host')
-        elif request.args.get(b'target', [None])[0]:
-            vsphere_host = request.args.get(b'target', [None])[0].decode('utf-8')
-        elif request.args.get(b'vsphere_host', [None])[0]:
-            vsphere_host = request.args.get(b'vsphere_host')[0].decode('utf-8')
-        else:
-            request.setResponseCode(500)
-            logging.info("No vsphere_host or target defined")
-            request.write(b'No vsphere_host or target defined!\n')
-            request.finish()
-            return
+        vsphere_host = self.config[section].get('vsphere_host')
+        if not vsphere_host or vsphere_host == "None":
+            target = request.args.get(b'target', [b''])[0] or request.args.get(b'vsphere_host', [b''])[0]
+            vsphere_host = target.decode('utf-8')
+            if not vsphere_host:
+                request.setResponseCode(500)
+                logging.info("No vsphere_host or target defined")
+                request.write(b'No vsphere_host or target defined!\n')
+                request.finish()
+                return
+            # The section credentials are sent to this host: never trust the query string
+            if vsphere_host not in (self.config[section].get('allowed_targets') or []):
+                request.setResponseCode(403)
+                logging.warning("Target {!r} is not in allowed_targets".format(vsphere_host))
+                request.write(b'Target not allowed\n')
+                request.finish()
+                return
 
         collector = VmwareCollector(
             vsphere_host,
@@ -2010,7 +2020,7 @@ class VMWareMetricsResource(Resource):
         request.setResponseCode(200)
         request.write(output)
         if request._disconnected:
-                return
+            return
         request.finish()
 
 
