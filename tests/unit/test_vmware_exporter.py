@@ -811,6 +811,9 @@ def test_collect_hosts():
                     (
                         'numericSensorInfo:name=Fan Device 12 System Fan '
                         '6B:type=fan:sensorStatus=yellow:value=821700:unitModifier=-2:unit=rpm',
+                        # vSphere sometimes reports a sensor twice
+                        'numericSensorInfo:name=Fan Device 12 System Fan '
+                        '6B:type=fan:sensorStatus=yellow:value=821700:unitModifier=-2:unit=rpm',
                         'numericSensorInfo:name=Power Supply 2 PS2 '
                         'Temperature:type=temperature:sensorStatus=green:value=2900:unitModifier=-2:unit=degrees c',
                         'numericSensorInfo:name=System Board 1 VR Watchdog '

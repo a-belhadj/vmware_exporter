@@ -1,6 +1,3 @@
-# Needs new home. Since Broadcom is no longer catering to its opensource/free base, I have decided to move on from maintaining this project. Please create a discussion if you would like to take over managing this project. 
-
-
 # vmware_exporter
 
 VMware vCenter Exporter for Prometheus.
@@ -12,13 +9,7 @@ Get VMware vCenter information:
 - Snapshot Unix timestamp creation date
 
 ## Badges
-![Docker Stars](https://img.shields.io/docker/stars/pryorda/vmware_exporter.svg)
-![Docker Pulls](https://img.shields.io/docker/pulls/pryorda/vmware_exporter.svg)
-![Docker Automated](https://img.shields.io/docker/automated/pryorda/vmware_exporter.svg)
-
-[![Travis Build Status](https://travis-ci.org/pryorda/vmware_exporter.svg?branch=master)](https://travis-ci.org/pryorda/vmware_exporter)
 [![CI](https://github.com/a-belhadj/vmware_exporter/actions/workflows/ci.yml/badge.svg)](https://github.com/a-belhadj/vmware_exporter/actions/workflows/ci.yml)
-[![Join the chat at https://gitter.im/vmware_exporter/community](https://badges.gitter.im/vmware_exporter/community.svg)](https://gitter.im/vmware_exporter/community?utm_source=badge&utm_medium=badge&utm_campaign=pr-badge&utm_content=badge)
 
 ## Usage
 
@@ -281,7 +272,9 @@ Forked from https://github.com/rverchere/vmware_exporter. I removed the fork so 
 
 ## Maintainer
 
-Daniel Pryor [pryorda](https://github.com/pryorda)
+Anthony Belhadj [a-belhadj](https://github.com/a-belhadj)
+
+Fork of [pryorda/vmware_exporter](https://github.com/pryorda/vmware_exporter), originally maintained by Daniel Pryor.
 
 ## License
 
@@ -290,6 +283,6 @@ See LICENSE file
 
 ## Dev env
 ```bash
-pyenv virtualenv-delete vmware_exporter
-pyenv virtualenv 3.13.1 vmware_exporter
+uv sync
+uv run pytest tests/unit
 ```

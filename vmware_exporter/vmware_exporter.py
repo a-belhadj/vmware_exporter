@@ -1895,6 +1895,10 @@ class VmwareCollector():
                 labels + [hardware_model, hardware_cpu_model],
                 1
             )
+        # vSphere can report a sensor twice; Prometheus rejects identical series
+        for name, metric in host_metrics.items():
+            if name.startswith('vmware_host_sensor'):
+                metric.samples = list({tuple(sample.labels.items()): sample for sample in metric.samples}.values())
         logging.info("Finished host metrics collection")
         return results
 

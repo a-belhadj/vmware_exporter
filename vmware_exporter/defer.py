@@ -111,5 +111,9 @@ class run_once_property(object):
 
 @defer.inlineCallbacks
 def parallelize(*args):
-    results = yield defer.DeferredList(args, fireOnOneErrback=True)
+    # wait for every branch: failing early would leave the others running, with errors nobody reads
+    results = yield defer.DeferredList(args, consumeErrors=True)
+    for index, (success, result) in enumerate(results):
+        if not success:
+            raise defer.FirstError(result, index)
     return tuple(r[1] for r in results)
